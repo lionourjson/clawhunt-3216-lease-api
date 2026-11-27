@@ -44,7 +44,13 @@ export APP_DATABASE_URL='postgresql+psycopg://USER:PASSWORD@HOST:5432/DB'
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-`tests/conftest.py` 使用每用例隔离的 SQLite 数据库验证 API 行为、事件事务结果及状态更新。SQLite fixture 不模拟 PostgreSQL advisory lock 的跨进程语义；并发一致性依赖 PostgreSQL 路径，执行生产等价并发验证需设置 PostgreSQL 服务及连接变量。运行：
+`tests/conftest.py` 使用每用例隔离的 SQLite 数据库验证 API 行为、事件事务结果及状态更新。SQLite fixture 不模拟 PostgreSQL advisory lock 的跨进程语义。生产等价并发用例会创建随机隔离 schema，并验证同工位两请求只有一个成功；设置 PostgreSQL 测试连接变量后运行全套测试：
+
+```sh
+APP_TEST_DATABASE_URL='postgresql+psycopg://USER:PASSWORD@<PG_HOST>:5432/DB' python -m pytest -v
+```
+
+`APP_TEST_DATABASE_URL` 仅用于并发集成测试；常规 SQLite 测试运行：
 
 ```sh
 python -m pytest -v
