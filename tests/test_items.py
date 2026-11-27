@@ -1,7 +1,7 @@
 """租约创建 API 单元及集成测试。"""
 from datetime import date, timedelta
 from concurrent.futures import ThreadPoolExecutor
-from app.models.lease import Lease, OutboxEvent, Workstation
+from app.models.lease import Lease, LeaseWorkstation, OutboxEvent, Workstation
 from sqlalchemy import select, func
 
 def body(seed, stations=None, start=None, end=None):
@@ -35,6 +35,18 @@ def test_conflict_returns_station_list_and_no_event(client, database, seed, head
     assert result.json()["detail"]["conflict_workstation_ids"] == sorted(map(str, stations))
     with database() as db:
         assert db.scalar(select(func.count()).select_from(OutboxEvent)) == 1
+
+
+def test_non_available_station_without_lease_is_conflict(client, database, seed, headers):
+    station_id = seed["stations"][0]
+    with database.begin() as db:
+        db.get(Workstation, station_id).status = "maintenance"
+    result = client.post("/api/space/leases", json=body(seed, [station_id]), headers=headers)
+    assert result.status_code == 409
+    assert result.json()["detail"]["conflict_workstation_ids"] == [str(station_id)]
+    with database() as db:
+        assert db.scalar(select(func.count()).select_from(Lease)) == 0
+        assert db.scalar(select(func.count()).select_from(OutboxEvent)) == 0
 
 
 def test_future_reservation_blocks_overlapping_lease(client, seed, headers):
@@ -148,11 +160,15 @@ def test_contract_wrong_tenant_rejected(client, database, seed, headers):
     assert client.post("/api/space/leases", json=data, headers=headers).status_code == 422
 
 
-def test_empty_and_duplicate_station_list_rejected(client, seed, headers):
+def test_empty_station_list_rejected_and_duplicates_deduplicated(client, database, seed, headers):
     empty = body(seed); empty["workstation_ids"] = []
-    duplicate = body(seed, [seed["stations"][0], seed["stations"][0]])
+    duplicate = body(seed, [seed["stations"][0]] * 101)
     assert client.post("/api/space/leases", json=empty, headers=headers).status_code == 422
-    assert client.post("/api/space/leases", json=duplicate, headers=headers).status_code == 422
+    result = client.post("/api/space/leases", json=duplicate, headers=headers)
+    assert result.status_code == 201, result.text
+    assert result.json()["workstation_ids"] == [str(seed["stations"][0])]
+    with database() as db:
+        assert db.scalar(select(func.count()).select_from(LeaseWorkstation)) == 1
 
 
 def test_invalid_period_and_bad_uuid_rejected(client, seed, headers):
@@ -194,12 +210,12 @@ def test_contract_signing_status_allowed_and_invalid_status_rejected(client, dat
 
 
 def test_station_list_limits_and_missing_identity_headers(client, database, seed, headers):
+    import uuid
     data = body(seed)
-    data["workstation_ids"] = [str(seed["stations"][0])] * 101
+    data["workstation_ids"] = [str(uuid.uuid4()) for _ in range(101)]
     assert client.post("/api/space/leases", json=data, headers=headers).status_code == 422
     assert client.post("/api/space/leases", json=body(seed), headers={"X-Org-Id": seed["org"]}).status_code == 422
 
-    import uuid
     additional_ids = [uuid.uuid4() for _ in range(98)]
     with database.begin() as db:
         for station_id in additional_ids:

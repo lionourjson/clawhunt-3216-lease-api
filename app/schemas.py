@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 class LeaseCreate(BaseModel):
     tenant_id: uuid.UUID
     contract_id: uuid.UUID
-    workstation_ids: list[uuid.UUID] = Field(min_length=1, max_length=100)
+    workstation_ids: list[uuid.UUID] = Field(min_length=1)
     start_date: date
     end_date: date
 
@@ -15,8 +15,10 @@ class LeaseCreate(BaseModel):
     def valid_period_and_unique_stations(self):
         if self.end_date <= self.start_date:
             raise ValueError("end_date must be after start_date")
-        if len(set(self.workstation_ids)) != len(self.workstation_ids):
-            raise ValueError("workstation_ids must be unique")
+        # Normalize duplicate UUIDs before enforcing the distinct-station limit.
+        self.workstation_ids = list(dict.fromkeys(self.workstation_ids))
+        if len(self.workstation_ids) > 100:
+            raise ValueError("workstation_ids must contain at most 100 unique IDs")
         return self
 
 

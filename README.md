@@ -24,7 +24,7 @@ X-User-Id: fake-user-1
 }
 ```
 
-成功返回 201，包含租约 ID、租户/合同 ID、工位 ID、租期和状态。租户不存在、合同不属于该租户或合同状态不是 `signed`/`signing`、工位不存在时返回 422；占用冲突返回 409，`detail.conflict_workstation_ids` 列出冲突工位。工位列表必须包含 1 至 100 个唯一 UUID，结束日期必须晚于起租日。
+成功返回 201，包含租约 ID、租户/合同 ID、工位 ID、租期和状态。租户不存在、合同不属于该租户或合同状态不是 `signed`/`signing`、工位不存在时返回 422；占用冲突返回 409，`detail.conflict_workstation_ids` 列出冲突工位。工位 UUID 在校验唯一工位数量前去重，去重后必须包含 1 至 100 个 ID；结束日期必须晚于起租日。
 
 ## 并发、事务和事件
 
@@ -60,11 +60,10 @@ python -m pytest -v tests/test_items.py::test_postgres_concurrent_requests_have_
 
 ## 本次验证记录
 
-运行环境：Python 3.12.14、FastAPI 0.118.0、SQLAlchemy 2.0.44、Alembic 1.16.5、Pydantic 2.12.3、pytest 8.4.2。
+运行环境：Python 3.14.3、FastAPI 0.165.0、SQLAlchemy 2.0.44、Alembic 1.16.5、Pydantic 2.14.4、pytest 9.2.0、psycopg 3.2.10。
 
-- `python -m pytest -v`：15 passed、1 skipped、1 warning。未设置 `APP_TEST_DATABASE_URL` 时 PostgreSQL 并发用例会跳过。
-- 设置 `APP_TEST_DATABASE_URL` 后执行完整 `python -m pytest -v`：16 passed、1 warning。PostgreSQL 用例验证两个并发请求中恰有一个 201 和一个 409；冲突响应含工位 ID；数据库只有一份租约、一条事件，工位状态为 `occupied`。
-- `python -m compileall -q app tests alembic`：通过。
-- `python -m alembic upgrade head --sql`：通过，生成初始 PostgreSQL schema 的 SQL；未应用到持久数据库。
+- `python -m pytest -q tests/test_items.py`：16 passed、1 skipped、1 warning；该次未设置 PostgreSQL 连接，PG 并发测试跳过。
+- 设置 `APP_TEST_DATABASE_URL` 为隔离 PostgreSQL 16 测试库后运行 `python -m pytest -q tests`：17 passed、1 warning。并发用例确认两个请求恰有一个 201 和一个 409，冲突响应列出工位 ID，数据库仅有一份租约、一条事件，工位状态为 `occupied`。
+- `python -m compileall -q app tests alembic`：通过（无输出，退出码 0）。
 
-pytest 输出的一条 warning 是 Starlette TestClient 对 anyio BlockingPortal 别名的弃用提示。完整测试还覆盖未来起租预留、既有租赁/预留冲突、冲突清单、租户和合同归属/状态、跨组织和站点隔离、工位缺失、空/重复工位、日期和 UUID 校验、100 个上限与 101 个超限、缺少身份头、事件 outbox 写入失败回滚、相邻租期可接续。
+唯一 warning 是 Starlette TestClient 对 anyio BlockingPortal 别名的弃用提示。测试覆盖未来起租预留、租期重叠与相邻边界、冲突清单、租户和合同归属/状态、跨组织和站点隔离、工位缺失、空及重复工位去重、UUID/日期校验、唯一工位 100/101 边界、缺少身份头、非空闲且无租约工位阻断、事件 outbox 写入失败回滚。
