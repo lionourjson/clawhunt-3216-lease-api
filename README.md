@@ -62,8 +62,7 @@ python -m pytest -v tests/test_items.py::test_postgres_concurrent_requests_have_
 
 运行环境：Python 3.14.3、FastAPI 0.165.0、SQLAlchemy 2.0.44、Alembic 1.16.5、Pydantic 2.14.4、pytest 9.2.0、psycopg 3.2.10。
 
-- `python -m pytest -q tests/test_items.py`：16 passed、1 skipped、1 warning；该次未设置 PostgreSQL 连接，PG 并发测试跳过。
-- 设置 `APP_TEST_DATABASE_URL` 为隔离 PostgreSQL 16 测试库后运行 `python -m pytest -q tests`：17 passed、1 warning。并发用例确认两个请求恰有一个 201 和一个 409，冲突响应列出工位 ID，数据库仅有一份租约、一条事件，工位状态为 `occupied`。
-- `python -m compileall -q app tests alembic`：通过（无输出，退出码 0）。
+- 使用隔离 PostgreSQL 16 测试库运行 `APP_TEST_DATABASE_URL=<isolated PostgreSQL URL> python -m pytest -v tests`：18 passed、1 warning。并发用例确认两个请求恰有一个 201 和一个 409，冲突响应列出工位 ID，数据库仅有一份租约、一条事件，工位状态为 `occupied`。
+- `python -m compileall -q app tests alembic`：通过（无输出，退出码 0；此前验证）。
 
-唯一 warning 是 Starlette TestClient 对 anyio BlockingPortal 别名的弃用提示。测试覆盖未来起租预留、租期重叠与相邻边界、冲突清单、租户和合同归属/状态、跨组织和站点隔离、工位缺失、空及重复工位去重、UUID/日期校验、唯一工位 100/101 边界、缺少身份头、非空闲且无租约工位阻断、事件 outbox 写入失败回滚。
+唯一 warning 是 Starlette TestClient 使用 `httpx` 的弃用提示。测试覆盖未来起租预留、租期重叠与相邻边界、冲突清单、租户和合同归属/状态、跨组织和站点隔离、工位缺失、空及重复工位去重、UUID/日期校验、唯一工位 100/101 边界、缺少身份头、非空闲且无租约工位阻断、事件 outbox 写入失败回滚。PostgreSQL 并发测试要求 `APP_TEST_DATABASE_URL` 指向可创建/删除随机 schema 的隔离测试库。
