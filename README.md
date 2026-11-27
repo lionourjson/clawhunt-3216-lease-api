@@ -50,7 +50,7 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000
 APP_TEST_DATABASE_URL='postgresql+psycopg://USER:PASSWORD@<PG_HOST>:5432/DB' python -m pytest -v tests/test_items.py::test_postgres_concurrent_requests_have_one_winner
 ```
 
-第 2 轮实际运行上述并发用例，结果为 `1 passed`；完整套件的运行命令见下方常规测试说明，既有完整套件结果不代表本轮重跑。
+第 3 轮使用 PostgreSQL 实际运行上述并发用例，结果为 `1 passed`；测试断言唯一 201 成功、唯一 409 冲突及冲突工位 ID，并检查数据库中恰有一份租约、一条 outbox 事件且工位状态为 `occupied`。本轮完整套件结果为 `15 passed, 1 warning`。
 
 `APP_TEST_DATABASE_URL` 仅用于并发集成测试；常规 SQLite 测试运行：
 

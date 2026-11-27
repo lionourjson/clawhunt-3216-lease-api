@@ -110,10 +110,18 @@ def test_postgres_concurrent_requests_have_one_winner():
     try:
         with TestClient(app) as pg_client:
             def request():
-                return pg_client.post("/api/space/leases", json=payload, headers=headers).status_code
+                response = pg_client.post("/api/space/leases", json=payload, headers=headers)
+                return response.status_code, response.json()
             with ThreadPoolExecutor(max_workers=2) as pool:
-                statuses = list(pool.map(lambda _: request(), range(2)))
-        assert sorted(statuses) == [201, 409]
+                results = list(pool.map(lambda _: request(), range(2)))
+        winners = [body for status, body in results if status == 201]
+        conflicts = [body for status, body in results if status == 409]
+        assert len(winners) == len(conflicts) == 1
+        assert conflicts[0]["detail"]["conflict_workstation_ids"] == [str(station_id)]
+        with maker() as db:
+            assert db.scalar(select(func.count()).select_from(Lease)) == 1
+            assert db.scalar(select(func.count()).select_from(OutboxEvent)) == 1
+            assert db.scalar(select(Workstation.status).where(Workstation.id == station_id)) == "occupied"
     finally:
         app.dependency_overrides.clear()
         engine.dispose()
