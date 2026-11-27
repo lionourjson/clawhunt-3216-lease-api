@@ -230,3 +230,30 @@ def test_failed_event_flush_rolls_back_lease_and_station(client, database, seed,
         assert db.scalar(select(func.count()).select_from(Lease)) == 0
         assert db.scalar(select(func.count()).select_from(OutboxEvent)) == 0
         assert db.scalar(select(Workstation.status).where(Workstation.id == seed["stations"][0])) == "available"
+
+
+def test_foreign_org_or_site_records_are_not_visible(client, database, seed, headers):
+    import uuid
+    from app.models.lease import Contract, TenantCompany
+
+    foreign_tenant_id, foreign_contract_id, foreign_station_id = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    with database.begin() as db:
+        db.add(TenantCompany(id=foreign_tenant_id, name="虚构隔离企业",
+            org_id=seed["org"] + "-other", site_id=seed["site"]))
+        db.add(Contract(id=foreign_contract_id, tenant_id=seed["tenant"], status="signed",
+            org_id=seed["org"], site_id=seed["site"] + "-other"))
+        db.add(Workstation(id=foreign_station_id, status="available",
+            org_id=seed["org"] + "-other", site_id=seed["site"]))
+
+    foreign_tenant = body(seed)
+    foreign_tenant["tenant_id"] = str(foreign_tenant_id)
+    foreign_contract = body(seed)
+    foreign_contract["contract_id"] = str(foreign_contract_id)
+    foreign_station = body(seed, [foreign_station_id])
+
+    assert client.post("/api/space/leases", json=foreign_tenant, headers=headers).status_code == 422
+    assert client.post("/api/space/leases", json=foreign_contract, headers=headers).status_code == 422
+    assert client.post("/api/space/leases", json=foreign_station, headers=headers).status_code == 422
+    with database() as db:
+        assert db.scalar(select(func.count()).select_from(Lease)) == 0
+        assert db.scalar(select(func.count()).select_from(OutboxEvent)) == 0

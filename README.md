@@ -1,10 +1,10 @@
-# 租约创建接口（#3216）
+# 租约创建接口
 
-FastAPI + SQLAlchemy 2 接口实现 `POST /api/space/leases`。本地演示采用虚构租户、合同和工位记录；CRM 数据通过 `TenantCompany`、`Contract` 模型适配桩提供，成功事件写入同事务 `outbox_events` 表。真实部署应将 CRM 查询替换为 S2-CRM 客户端，并由 outbox dispatcher 投递事件。
+FastAPI + SQLAlchemy 2 实现 `POST /api/space/leases`。本仓库通过本地 CRM 表适配桩提供虚构租户和合同数据；`space.lease_created` 事件写入同一事务的 outbox 表。部署集成时，将 CRM 查询替换为 S2-CRM 适配器，并由 outbox dispatcher 投递事件。
 
-## 请求
+## 请求与响应
 
-请求头：`X-Org-Id`、`X-User-Id` 必填；`X-Site-Id` 可选，默认 `default`。租户字段取自可信请求上下文，不接受客户端自行指定组织/站点。
+`X-Org-Id`、`X-User-Id` 请求头必填；`X-Site-Id` 可选，默认 `default`。当前为集成适配桩，生产系统应由认证网关注入可信上下文，并替换 `tenant_context` 依赖；这些头本身不提供身份认证。
 
 ```http
 POST /api/space/leases
@@ -24,43 +24,47 @@ X-User-Id: fake-user-1
 }
 ```
 
-成功返回 201，包含 `id`、`tenant_id`、`contract_id`、`workstation_ids`、租期及 `status`（`reserved` 或 `active`）。租户不存在、合同不属于该租户或状态不为 `signed`/`signing`、工位不存在时返回 422；占用冲突返回 409，`detail.conflict_workstation_ids` 列出冲突工位。日期格式、UUID、列表长度（1 至 100）、唯一工位和结束日期晚于起租日均由 Pydantic 验证。
+成功返回 201，包含租约 ID、租户/合同 ID、工位 ID、租期和状态。租户不存在、合同不属于该租户或合同状态不是 `signed`/`signing`、工位不存在时返回 422；占用冲突返回 409，`detail.conflict_workstation_ids` 列出冲突工位。工位列表必须包含 1 至 100 个唯一 UUID，结束日期必须晚于起租日。
 
 ## 并发、事务和事件
 
-PostgreSQL 下，按组织、站点和工位 ID 获取事务级 advisory lock，覆盖占用检查至提交；工位 ID 稳定排序以降低多工位死锁风险。当前租期按半开区间 `[start_date, end_date)` 判重，相邻租期可接续。创建租约、关联工位、更新状态和插入 `space.lease_created` outbox 事件在同一 SQLAlchemy 请求事务中提交/回滚。未来起租标记工位和租约为 `reserved`；当天或过去起租为 `occupied`/`active`。
+PostgreSQL 16 使用按组织、站点、工位取得的事务级 advisory lock，在占用检查和提交期间串行化同一工位的竞争请求。工位 ID 排序后加锁以降低多工位死锁概率。租期按半开区间 `[start_date, end_date)` 检查，因此相邻租期可以接续。租约、工位关联、工位状态和 `space.lease_created` outbox 事件在同一事务中提交；写入失败时全部回滚。未来起租的租约和工位状态为 `reserved`，当天或过去起租的状态分别为 `active` 和 `occupied`。
 
-外部 CRM 和消息基础设施未接入；适配表与 outbox 是本地 mock。无幂等键承诺、续签、退租、收费和合同签署工作流不在本单范围。
+本地 CRM 与事件适配使用同一 PostgreSQL 数据库中的 mock 表和 outbox；这里不包含真实 CRM 客户端、消息基础设施投递器或认证系统。幂等键、续签、退租、计费收款和合同签署流程不属于本接口。
 
-## 配置和运行
+## 配置与运行
 
-Python 3.11+，PostgreSQL 16。所有部署连接串通过环境变量设置：`APP_DATABASE_URL`、`APP_DATABASE_ADMIN_URL`。示例：
+Python 3.11+、PostgreSQL 16。连接串从 `APP_DATABASE_URL` 环境变量读取；迁移使用同一变量。运行迁移：
 
 ```sh
-python -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
-export APP_DATABASE_URL='postgresql+psycopg://USER:PASSWORD@HOST:5432/DB'
+alembic upgrade head
+```
+
+启动应用：
+
+```sh
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-`tests/conftest.py` 使用每用例隔离的 SQLite 数据库验证 API 行为、事件事务结果及状态更新。SQLite fixture 不模拟 PostgreSQL advisory lock 的跨进程语义。生产等价并发用例会创建随机隔离 schema，并验证同工位两请求只有一个成功。针对该并发验收用例，可设置 PostgreSQL 测试连接变量后单独运行：
-
-```sh
-APP_TEST_DATABASE_URL='postgresql+psycopg://USER:PASSWORD@<PG_HOST>:5432/DB' python -m pytest -v tests/test_items.py::test_postgres_concurrent_requests_have_one_winner
-```
-
-第 3 轮使用 PostgreSQL 实际运行上述并发用例，结果为 `1 passed`；测试断言唯一 201 成功、唯一 409 冲突及冲突工位 ID，并检查数据库中恰有一份租约、一条 outbox 事件且工位状态为 `occupied`。本轮完整套件结果为 `15 passed, 1 warning`。
-
-`APP_TEST_DATABASE_URL` 仅用于并发集成测试；常规 SQLite 测试运行：
+快速 API 测试使用隔离 SQLite 数据库；真实并发测试使用隔离 PostgreSQL schema。设置 `APP_TEST_DATABASE_URL` 后运行完整测试套件可执行并发集成测试：
 
 ```sh
 python -m pytest -v
 ```
 
-## 验收实现位置
+若只运行并发集成测试：
 
-- API、租户/合同/工位校验、冲突清单、锁、状态更新和 outbox：`app/main.py`
-- 业务/适配桩模型：`app/models/lease.py`
-- 输入约束：`app/schemas.py`
-- API、边界、事件和并发请求用例：`tests/test_items.py`
+```sh
+python -m pytest -v tests/test_items.py::test_postgres_concurrent_requests_have_one_winner
+```
+
+## 本次验证记录
+
+运行环境：Python 3.12.14、FastAPI 0.118.0、SQLAlchemy 2.0.44、Alembic 1.16.5、Pydantic 2.12.3、pytest 8.4.2。
+
+- `python -m pytest -v`：15 passed、1 skipped、1 warning。未设置 `APP_TEST_DATABASE_URL` 时 PostgreSQL 并发用例会跳过。
+- 设置 `APP_TEST_DATABASE_URL` 后执行完整 `python -m pytest -v`：16 passed、1 warning。PostgreSQL 用例验证两个并发请求中恰有一个 201 和一个 409；冲突响应含工位 ID；数据库只有一份租约、一条事件，工位状态为 `occupied`。
+- `python -m compileall -q app tests alembic`：通过。
+- `python -m alembic upgrade head --sql`：通过，生成初始 PostgreSQL schema 的 SQL；未应用到持久数据库。
+
+pytest 输出的一条 warning 是 Starlette TestClient 对 anyio BlockingPortal 别名的弃用提示。完整测试还覆盖未来起租预留、既有租赁/预留冲突、冲突清单、租户和合同归属/状态、跨组织和站点隔离、工位缺失、空/重复工位、日期和 UUID 校验、100 个上限与 101 个超限、缺少身份头、事件 outbox 写入失败回滚、相邻租期可接续。
