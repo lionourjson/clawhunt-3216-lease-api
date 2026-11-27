@@ -248,6 +248,28 @@ def test_failed_event_flush_rolls_back_lease_and_station(client, database, seed,
         assert db.scalar(select(Workstation.status).where(Workstation.id == seed["stations"][0])) == "available"
 
 
+def test_integrity_error_details_are_not_exposed(client, seed, headers, monkeypatch):
+    from fastapi.testclient import TestClient
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session as SQLSession
+    from app.main import app
+
+    original_flush = SQLSession.flush
+    def fail_when_event_is_added(self, objects=None):
+        if any(isinstance(item, OutboxEvent) for item in self.new):
+            raise IntegrityError("INSERT INTO private_schema.secret_table", {},
+                                 Exception("sensitive database detail"))
+        return original_flush(self, objects)
+    monkeypatch.setattr(SQLSession, "flush", fail_when_event_is_added)
+
+    with TestClient(app, raise_server_exceptions=False) as safe_client:
+        result = safe_client.post("/api/space/leases", json=body(seed), headers=headers)
+    assert result.status_code == 500
+    assert result.text == "Internal Server Error"
+    assert "private_schema" not in result.text
+    assert "sensitive database detail" not in result.text
+
+
 def test_foreign_org_or_site_records_are_not_visible(client, database, seed, headers):
     import uuid
     from app.models.lease import Contract, TenantCompany
